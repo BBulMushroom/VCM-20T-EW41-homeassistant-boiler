@@ -105,6 +105,37 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(client.repeat_main_owned)
             self.assertEqual([(c.args[0][2], c.args[0][3], c.args[0][5]) for c in send.call_args_list], [(0x11, 0x43, 0), (0x12, 0x43, 1)])
 
+    def test_repeat_resume_does_not_resend_away_when_user_turns_living_on_meanwhile(self):
+        def state(mask, mode, away=0):
+            raw = bytearray(BASE[:-2])
+            raw[6:10] = bytes([mask, away, 0, mode])
+            return p.BoilerStatus.from_response(p.make_packet(raw))
+        # Water-only at start; before the check, the wall controller turns living on.
+        user_living = state(1, 0)
+        with patch.object(p.EW41Client, '_send', return_value=b'ack') as send, patch.object(p.EW41Client, 'get_status', side_effect=[state(0, 1), user_living, state(3, 0), state(3, 0), state(3, 0)]), patch.object(p.time, 'sleep'):
+            result = p.EW41Client().set_repeat_heating(p.Room.ROOM1, True)
+            self.assertTrue(result.success)
+            self.assertTrue(result.status.is_on(p.Room.LIVING))
+            sent = [(c.args[0][2], c.args[0][3], c.args[0][5]) for c in send.call_args_list]
+            self.assertEqual(sent, [(0x11, 0x43, 0), (0x12, 0x43, 1)])
+
+    def test_repeat_resume_late_away_is_not_sent_twice(self):
+        def state(mask, mode, away=0):
+            raw = bytearray(BASE[:-2])
+            raw[6:10] = bytes([mask, away, 0, mode])
+            return p.BoilerStatus.from_response(p.make_packet(raw))
+        # First check misses all 3 queries, then the late write shows up.
+        late = [state(0, 1)] * 3
+        with patch.object(p.EW41Client, '_send', return_value=b'ack') as send, patch.object(p.EW41Client, 'get_status', side_effect=[state(0, 1)] + late + [state(0, 0, 1)] * 6):
+            with patch.object(p.time, 'sleep'):
+                client = p.EW41Client()
+                result = client.set_repeat_heating(p.Room.ROOM1, True)
+            away_sends = [c for c in send.call_args_list if c.args[0][2] == 0x11]
+            # Still water-only after the first check, so exactly one resend.
+            self.assertEqual(len(away_sends), 2)
+            self.assertTrue(client.repeat_main_owned)
+            self.assertFalse(any(c.args[0][2] == 0x11 and c.args[0][5] == 1 for c in send.call_args_list))
+
     def test_repeat_resume_never_sends_living_on_even_if_mode_verify_is_late(self):
         def state(mask, mode, away=0):
             raw = bytearray(BASE[:-2])

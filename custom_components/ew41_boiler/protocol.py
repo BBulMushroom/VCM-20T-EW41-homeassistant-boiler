@@ -469,15 +469,19 @@ class EW41Client:
                 self._send(make_packet([0xF7, 0x36, ROOM_ADDRESSES[Room.LIVING], 0x43, 0x01, 0x00]))
             except EW41Error as exc:
                 errors.append(f"메인 조절기 외출 복귀 명령 전송 실패: {exc}")
+            # Only the mode matters here. If living heating shows up, the user
+            # turned it on meanwhile (that also leaves water-only): success.
             return self._verify(
                 "난방 + 온수 (거실 외출)",
-                lambda status: status.mode == OperatingMode.HEATING_HOTWATER
-                and not status.is_on(Room.LIVING),
+                lambda status: status.mode == OperatingMode.HEATING_HOTWATER,
                 errors,
             )
 
         result = send_and_verify()
-        if not result.success and result.status is not None:
+        # Resend away only while still in water-only. A late-applied first
+        # write or the user's own living demand must never get a second away.
+        if (not result.success and result.status is not None
+                and result.status.mode != OperatingMode.HEATING_HOTWATER):
             time.sleep(0.5)
             retried = send_and_verify()
             return ControlResult(retried.success, retried.status, retried.requested,
