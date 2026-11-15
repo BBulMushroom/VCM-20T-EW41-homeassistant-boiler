@@ -412,24 +412,28 @@ class EW41Client:
                 return result.status
 
             if on:
-                main_was_heating = ((status.is_on(Room.LIVING) and not self.repeat_main_owned)
-                                    or status.is_reserved(Room.LIVING))
+                # Repeat control never turns living heating on for another room,
+                # so any living heating or reservation is the user's demand.
+                main_was_heating = status.is_on(Room.LIVING) or status.is_reserved(Room.LIVING)
                 if room == Room.LIVING:
                     self.repeat_main_owned = False
-                if not status.is_on(room):
+                if (status.mode != OperatingMode.HEATING_HOTWATER
+                        and room != Room.LIVING and not main_was_heating):
+                    # Live test: main away (11 43 01 00) leaves water-only
+                    # without ever turning living heating on. Record ownership
+                    # before sending so a late or failed verification still
+                    # lets the pause path return the main to water-only.
+                    self.repeat_main_owned = True
+                    status = apply(self._repeat_resume_main_away())
+                if (not steps or steps[-1].success) and not status.is_on(room):
                     status = apply(self.set_room(room, True))
-                if not steps or steps[-1].success:
-                    if status.mode != OperatingMode.HEATING_HOTWATER:
-                        status = apply(self.set_heating_hotwater_mode())
-                        # Normal-mode restoration wakes the main/living room.
-                        # If it was idle, remove only that incidental demand.
-                        if steps[-1].success and room != Room.LIVING and not main_was_heating:
-                            self.repeat_main_owned = True
-                            status = apply(self._repeat_away(Room.LIVING))
+                if (not steps or steps[-1].success) and status.mode != OperatingMode.HEATING_HOTWATER:
+                    # Living itself, or living already heating/reserved by the user.
+                    status = apply(self.set_heating_hotwater_mode())
             else:
+                # Living heating seen here is the user's (wall controller or HA);
+                # keep it running. Repeat ownership only covers living *away*.
                 other_demand = (status.room_mask | status.reservation_mask) & (0x0F ^ int(room))
-                if self.repeat_main_owned and not status.is_reserved(Room.LIVING):
-                    other_demand &= ~int(Room.LIVING)
                 if room == Room.LIVING and not other_demand:
                     # Main-controller water-only directly stops living heating.
                     # Do not pass through away or power OFF here.
@@ -444,8 +448,6 @@ class EW41Client:
                         status = apply(self._repeat_away(room))
                     if not steps or steps[-1].success:
                         remaining = (status.room_mask | status.reservation_mask) & 0x0F
-                        if self.repeat_main_owned and not status.is_reserved(Room.LIVING):
-                            remaining &= ~int(Room.LIVING)
                         if not remaining and (steps or status.mode != OperatingMode.HOTWATER_ONLY):
                             status = apply(self._repeat_hotwater_only())
             errors = [error for step in steps for error in step.errors]
@@ -455,9 +457,33 @@ class EW41Client:
             return self._verify(
                 requested,
                 lambda current: (current.is_on(room) and current.mode == OperatingMode.HEATING_HOTWATER)
-                if on else current.repeat_pause_ready(room, self.repeat_main_owned),
+                if on else current.repeat_pause_ready(room),
                 errors, warnings,
             )
+
+    def _repeat_resume_main_away(self) -> ControlResult:
+        """Leave water-only by putting the main (living) controller in away."""
+        def send_and_verify() -> ControlResult:
+            errors: list[str] = []
+            try:
+                self._send(make_packet([0xF7, 0x36, ROOM_ADDRESSES[Room.LIVING], 0x43, 0x01, 0x00]))
+            except EW41Error as exc:
+                errors.append(f"메인 조절기 외출 복귀 명령 전송 실패: {exc}")
+            return self._verify(
+                "난방 + 온수 (거실 외출)",
+                lambda status: status.mode == OperatingMode.HEATING_HOTWATER
+                and not status.is_on(Room.LIVING),
+                errors,
+            )
+
+        result = send_and_verify()
+        if not result.success and result.status is not None:
+            time.sleep(0.5)
+            retried = send_and_verify()
+            return ControlResult(retried.success, retried.status, retried.requested,
+                                 retried.errors, result.warnings + tuple(result.errors)
+                                 + retried.warnings, retried.command_response)
+        return result
 
     def _repeat_away(self, room: Room) -> ControlResult:
         result = self.set_away(room)
@@ -475,8 +501,7 @@ class EW41Client:
         # acknowledged without applying. Retry once only after a valid query
         # confirms every room is idle; never infer success from the ACK.
         if (not result.success and result.status is not None
-                and not (((result.status.room_mask & (~1 if self.repeat_main_owned else 0x0F))
-                           | result.status.reservation_mask) & 0x0F)
+                and not ((result.status.room_mask | result.status.reservation_mask) & 0x0F)
                 and result.status.mode != OperatingMode.HOTWATER_ONLY):
             time.sleep(0.5)
             retried = self.set_hotwater_only()

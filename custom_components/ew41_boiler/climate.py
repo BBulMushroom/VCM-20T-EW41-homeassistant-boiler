@@ -59,8 +59,7 @@ class EW41RoomClimate(EW41Entity, ClimateEntity):
         attributes = super().extra_state_attributes
         status = self.coordinator.data
         if status is not None:
-            attributes["repeat_pause_ready"] = status.repeat_pause_ready(
-                self.room, self.coordinator.client.repeat_main_owned)
+            attributes["repeat_pause_ready"] = status.repeat_pause_ready(self.room)
             attributes["operating_mode"] = status.mode.name.lower() if status.mode is not None else "unknown"
         return attributes
 

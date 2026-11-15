@@ -20,23 +20,36 @@ CAPTURES = (
 )
 
 class ProtocolTests(unittest.TestCase):
-    def test_repeat_ignores_only_its_own_incidental_main_demand(self):
+    def test_repeat_pause_keeps_living_heating_turned_on_by_user(self):
+        # Even when repeat owns the main's away state, living heating seen at
+        # pause time came from the wall controller or HA and must keep running.
         for owned in (False, True):
             raw = bytearray(BASE[:-2])
             raw[6:10] = bytes([3, 0, 0, 0])
             before = p.BoilerStatus.from_response(p.make_packet(raw))
             raw[6:8] = bytes([1, 2])
             paused = p.BoilerStatus.from_response(p.make_packet(raw))
-            raw[6], raw[9] = 0, 1
-            water = p.BoilerStatus.from_response(p.make_packet(raw))
-            states = [before, paused, water, water] if owned else [before, paused, paused]
             client = p.EW41Client()
             client.repeat_main_owned = owned
-            with self.subTest(owned=owned), patch.object(client, '_send', return_value=b'ack') as send, patch.object(client, 'get_status', side_effect=states), patch.object(p.time, 'sleep'):
+            with self.subTest(owned=owned), patch.object(client, '_send', return_value=b'ack') as send, patch.object(client, 'get_status', side_effect=[before, paused, paused]), patch.object(p.time, 'sleep'):
                 result = client.set_repeat_heating(p.Room.ROOM1, False)
                 self.assertTrue(result.success)
-                self.assertEqual(result.status.room_mask, 0 if owned else 1)
-                self.assertEqual([c.args[0][3] for c in send.call_args_list], [0x43, 0x47] if owned else [0x43])
+                self.assertTrue(result.status.is_on(p.Room.LIVING))
+                self.assertEqual([c.args[0][3] for c in send.call_args_list], [0x43])
+
+    def test_repeat_resume_with_living_heating_leaves_living_alone(self):
+        raw = bytearray(BASE[:-2])
+        raw[6:10] = bytes([1, 0, 0, 0])
+        before = p.BoilerStatus.from_response(p.make_packet(raw))
+        raw[6] = 3
+        after = p.BoilerStatus.from_response(p.make_packet(raw))
+        with patch.object(p.EW41Client, '_send') as send, patch.object(p.EW41Client, 'get_status', side_effect=[before, after, after]), patch.object(p.time, 'sleep'):
+            client = p.EW41Client()
+            client.repeat_main_owned = True
+            result = client.set_repeat_heating(p.Room.ROOM1, True)
+            self.assertTrue(result.success)
+            self.assertTrue(result.status.is_on(p.Room.LIVING))
+            send.assert_called_once_with(p.make_packet([0xF7, 0x36, 0x12, 0x43, 1, 1]))
 
     def test_repeat_last_main_room_goes_directly_to_hotwater_only(self):
         def state(mask, mode=0, away=0, reserved=0):
@@ -81,12 +94,30 @@ class ProtocolTests(unittest.TestCase):
             raw = bytearray(BASE[:-2])
             raw[6:10] = bytes([mask, away, 0, mode])
             return p.BoilerStatus.from_response(p.make_packet(raw))
+        # Live capture 2026-11-16: from water-only (09=01), main away 11 43 01 00
+        # gave 06=00 07=01 09=00; then room1 ON gave 06=02. Living never heats.
         final = state(2, 0, 1)
-        with patch.object(p.EW41Client, '_send', return_value=b'ack') as send, patch.object(p.EW41Client, 'get_status', side_effect=[state(0, 1), state(2, 1), state(3, 0), final, final]), patch.object(p.time, 'sleep'):
-            result = p.EW41Client().set_repeat_heating(p.Room.ROOM1, True)
+        with patch.object(p.EW41Client, '_send', return_value=b'ack') as send, patch.object(p.EW41Client, 'get_status', side_effect=[state(0, 1), state(0, 0, 1), final, final]), patch.object(p.time, 'sleep'):
+            client = p.EW41Client()
+            result = client.set_repeat_heating(p.Room.ROOM1, True)
             self.assertTrue(result.success)
             self.assertFalse(result.status.is_on(p.Room.LIVING))
-            self.assertEqual([(c.args[0][2], c.args[0][3], c.args[0][5]) for c in send.call_args_list], [(0x12, 0x43, 1), (0x11, 0x47, 0), (0x11, 0x43, 1), (0x11, 0x43, 0)])
+            self.assertTrue(client.repeat_main_owned)
+            self.assertEqual([(c.args[0][2], c.args[0][3], c.args[0][5]) for c in send.call_args_list], [(0x11, 0x43, 0), (0x12, 0x43, 1)])
+
+    def test_repeat_resume_never_sends_living_on_even_if_mode_verify_is_late(self):
+        def state(mask, mode, away=0):
+            raw = bytearray(BASE[:-2])
+            raw[6:10] = bytes([mask, away, 0, mode])
+            return p.BoilerStatus.from_response(p.make_packet(raw))
+        late = state(0, 1)
+        with patch.object(p.EW41Client, '_send', return_value=b'ack') as send, patch.object(p.EW41Client, 'get_status', side_effect=[late] * 7), patch.object(p.time, 'sleep'):
+            client = p.EW41Client()
+            result = client.set_repeat_heating(p.Room.ROOM1, True)
+            self.assertFalse(result.success)
+            # Ownership survives the failure, so the pause path still cleans up living.
+            self.assertTrue(client.repeat_main_owned)
+            self.assertNotIn((0x11, 0x43, 1), [(c.args[0][2], c.args[0][3], c.args[0][5]) for c in send.call_args_list])
 
     def test_repeat_already_idle_sends_no_commands(self):
         raw = bytearray(BASE[:-2])
