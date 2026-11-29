@@ -129,7 +129,7 @@ from custom_components.ew41_boiler.coordinator import EW41Coordinator
 from custom_components.ew41_boiler.climate import EW41LivingClimate
 from custom_components.ew41_boiler.select import EW41ModeSelect
 from custom_components.ew41_boiler.switch import EW41RoomSwitch, EW41AllSwitch
-from custom_components.ew41_boiler.sensor import EW41DiagnosticSensor
+from custom_components.ew41_boiler.sensor import EW41DiagnosticSensor, EW41StatusSensor
 from custom_components.ew41_boiler.button import EW41RefreshButton
 from custom_components.ew41_boiler.config_flow import EW41ConfigFlow, EW41OptionsFlow, valid_temperature_range
 
@@ -280,6 +280,26 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(select.current_option, "온수전용")
         self.coordinator.client.set_hotwater_only.assert_called_once_with()
 
+    async def test_boiler_status_sensor_reports_room_heating_under_hotwater_only(self):
+        sensor = EW41StatusSensor(self.coordinator)
+        self.coordinator.data = status(mask=2, mode=1)
+        self.assertEqual(sensor.native_value, "난방 중 · 방1")
+        self.assertEqual(sensor.icon, "mdi:fire")
+        self.assertEqual(sensor.extra_state_attributes["heating_rooms"], ["방1"])
+        self.assertEqual(sensor.extra_state_attributes["main_mode"], "온수전용")
+        self.coordinator.data = status(mask=0, mode=1)
+        self.assertEqual((sensor.native_value, sensor.icon), ("온수전용", "mdi:water-boiler"))
+        self.coordinator.data = status(mask=0, mode=0)
+        self.assertEqual((sensor.native_value, sensor.icon), ("꺼짐", "mdi:water-boiler-off"))
+        self.coordinator.data = None
+        self.assertIsNone(sensor.native_value)
+
+    async def test_climate_exposes_main_mode_and_keeps_legacy_attribute(self):
+        self.coordinator.data = status(mask=2, mode=1)
+        attributes = EW41LivingClimate(self.coordinator).extra_state_attributes
+        self.assertEqual(attributes["main_mode"], "hotwater_only")
+        self.assertEqual(attributes["operating_mode"], "hotwater_only")
+
     async def test_main_mode_select_uses_queried_state_not_other_room_demands(self):
         select = EW41ModeSelect(self.coordinator)
         for mask, mode, expected in ((2, 1, "온수전용"), (0, 15, "온수전용"),
@@ -382,8 +402,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         for platform in ("climate", "switch", "select", "sensor", "button", "binary_sensor"):
             adapter = importlib.import_module(f"custom_components.ew41_boiler.{platform}")
             await adapter.async_setup_entry(self.hass, self.entry, lambda values: entities.extend(values))
-        self.assertEqual(len(entities), 23)
-        self.assertEqual(len({entity._attr_unique_id for entity in entities}), 23)
+        self.assertEqual(len(entities), 24)
+        self.assertEqual(len({entity._attr_unique_id for entity in entities}), 24)
 
     async def test_native_reservation_switch_routes_and_reads_actual_result(self):
         from custom_components.ew41_boiler.switch import EW41ReservationSwitch
