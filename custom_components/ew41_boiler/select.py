@@ -1,4 +1,8 @@
-"""Main-controller operating modes, decoded from verified status queries."""
+"""Main (living-room) controller mode, decoded from verified status queries.
+
+This is not the whole-boiler state: other rooms can heat while the main
+controller reports hot-water-only. Use the boiler status sensor for that.
+"""
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.exceptions import HomeAssistantError
@@ -19,7 +23,7 @@ class EW41ModeSelect(EW41Entity, SelectEntity):
     _attr_icon = "mdi:water-boiler"
 
     def __init__(self, coordinator):
-        super().__init__(coordinator, "operating_mode", "운전모드")
+        super().__init__(coordinator, "operating_mode", "메인 모드")
 
     @property
     def current_option(self):

@@ -20,6 +20,33 @@ CAPTURES = (
 )
 
 class ProtocolTests(unittest.TestCase):
+    def test_boiler_activity_combines_room_bits_with_main_mode(self):
+        # Status captures from 2026-11-29. Room1 was confirmed heating at the
+        # radiator while the main controller reported hot-water-only, and the
+        # all-zero frame had the living display dark with no hot water.
+        cases = (
+            ("F7 36 0F 81 0D 00 00 00 00 01 19 97 17 96 0A 93 0A 14 CB AE", "온수전용", ()),
+            ("F7 36 0F 81 0D 00 02 01 00 00 19 17 19 16 0A 93 0A 14 C7 AE", "난방 중 · 방1", (p.Room.ROOM1,)),
+            ("F7 36 0F 81 0D 00 02 00 00 01 19 97 19 96 0A 93 0A 14 C7 AE", "난방 중 · 방1", (p.Room.ROOM1,)),
+            ("F7 36 0F 81 0D 00 00 00 00 00 19 97 19 17 0A 93 0A 14 45 AA", "꺼짐", ()),
+        )
+        for raw, label, rooms in cases:
+            with self.subTest(raw=raw):
+                status = p.BoilerStatus.from_response(bytes.fromhex(raw))
+                self.assertEqual(status.activity_label, label)
+                self.assertEqual(status.heating_rooms, rooms)
+        hotwater_with_room1 = p.BoilerStatus.from_response(bytes.fromhex(cases[2][0]))
+        self.assertEqual(hotwater_with_room1.mode, p.OperatingMode.HOTWATER_ONLY)
+
+    def test_boiler_activity_lists_rooms_in_order_and_flags_idle_normal_mode(self):
+        raw = bytearray(BASE[:-2])
+        raw[6:10] = bytes([0x0A, 0, 0, 0])
+        self.assertEqual(p.BoilerStatus.from_response(p.make_packet(raw)).activity_label, "난방 중 · 방1, 방3")
+        raw[6:10] = bytes([0, 0x01, 0x04, 0])
+        self.assertEqual(p.BoilerStatus.from_response(p.make_packet(raw)).activity_label, "난방 대기")
+        raw[6:10] = bytes([0, 0, 0, 0x55])
+        self.assertEqual(p.BoilerStatus.from_response(p.make_packet(raw)).activity_label, "알 수 없음 (0x55)")
+
     def test_repeat_pause_keeps_living_heating_turned_on_by_user(self):
         # Even when repeat owns the main's away state, living heating seen at
         # pause time came from the wall controller or HA and must keep running.

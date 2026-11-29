@@ -60,7 +60,11 @@ class EW41RoomClimate(EW41Entity, ClimateEntity):
         status = self.coordinator.data
         if status is not None:
             attributes["repeat_pause_ready"] = status.repeat_pause_ready(self.room)
-            attributes["operating_mode"] = status.mode.name.lower() if status.mode is not None else "unknown"
+            main_mode = status.mode.name.lower() if status.mode is not None else "unknown"
+            # Main-controller mode, identical on every room; not this room's state.
+            attributes["main_mode"] = main_mode
+            # Kept for blueprints and automations created before 0.1.6.
+            attributes["operating_mode"] = main_mode
         return attributes
 
     async def async_set_repeat_heating(self, on):

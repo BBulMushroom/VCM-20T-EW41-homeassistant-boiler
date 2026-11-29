@@ -178,6 +178,32 @@ class BoilerStatus:
         room = _validate_room(room)
         return bool(self.room_mask & room.value)
 
+    @property
+    def heating_rooms(self) -> tuple[Room, ...]:
+        """Rooms whose heating bit [06] is set, regardless of the main mode."""
+        return tuple(room for room in ROOM_ORDER if self.is_on(room))
+
+    @property
+    def activity_label(self) -> str:
+        """What the boiler is doing, combining room bits with the main mode.
+
+        Physical test (2026-11-29): room1 kept heating with [06]=02 while the
+        main controller reported hot-water-only ([09]=01). The main mode alone
+        therefore cannot tell whether any room is being heated.
+        """
+        if self.heating_rooms:
+            return "난방 중 · " + ", ".join(room.label for room in self.heating_rooms)
+        mode = self.mode
+        if mode == OperatingMode.HOTWATER_ONLY:
+            return "온수전용"
+        if mode is None:
+            return self.mode_label
+        if all(self.is_off(room) for room in ROOM_ORDER):
+            # [06..09] = 00 00 00 00: main power OFF, no domestic hot water.
+            return "꺼짐"
+        # Normal mode with only away or native reservation bits set.
+        return "난방 대기"
+
     def repeat_pause_ready(self, room: Room | int, ignore_main: bool = False) -> bool:
         """No room demand; the last room also requires hot-water-only mode."""
         room = _validate_room(room)
@@ -192,6 +218,8 @@ class BoilerStatus:
             "rooms": {room.name.lower(): self.is_on(room) for room in ROOM_ORDER},
             "operating_mode": self.mode.name.lower() if self.mode is not None else "unknown",
             "operating_mode_label": self.mode_label,
+            "activity": self.activity_label,
+            "heating_rooms": [room.name.lower() for room in self.heating_rooms],
             "room_mask": self.room_mask,
             "mode_value": self.mode_value,
             "raw_06": f"{self.room_mask:02X}",
@@ -214,7 +242,8 @@ class BoilerStatus:
 
     def format(self, include_raw: bool = False) -> str:
         lines = [f"{room.label:<3} : {'ON' if self.is_on(room) else 'OFF'}" for room in ROOM_ORDER]
-        lines.append(f"운전모드 : {self.mode_label}")
+        lines.append(f"메인 모드 : {self.mode_label}")
+        lines.append(f"보일러 상태 : {self.activity_label}")
         for room in ROOM_ORDER:
             lines.append(f"{room.label} 설정온도 : {self.target_temperature(room):g}℃")
             lines.append(f"{room.label} 현재온도 (참고 소스 해석) : {self.current_temperature(room):g}℃")
