@@ -19,6 +19,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class EW41RoomClimate(EW41Entity, ClimateEntity):
+    # HA 2026.12+ reads the native_* members; the old names stay for older cores.
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 0.5
     _attr_precision = 0.5
@@ -36,14 +38,22 @@ class EW41RoomClimate(EW41Entity, ClimateEntity):
         self._attr_max_temp = coordinator.settings.get(CONF_MAX_TEMP, DEFAULT_MAX_TEMP)
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         status = self.coordinator.data
         return status.current_temperature(self.room) if status is not None else None
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         status = self.coordinator.data
         return status.target_temperature(self.room) if status is not None else None
+
+    @property
+    def current_temperature(self):
+        return self.native_current_temperature
+
+    @property
+    def target_temperature(self):
+        return self.native_target_temperature
 
     @property
     def hvac_mode(self):
